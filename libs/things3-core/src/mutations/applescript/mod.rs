@@ -217,6 +217,81 @@ impl AppleScriptBackend {
 
 const MAX_BULK_BATCH_SIZE: usize = 1000;
 
+/// Env var holding the Things URL-scheme auth token.
+///
+/// Found in Things → Settings → General → Enable Things URLs → Manage.
+/// Required to clear a deadline, since AppleScript cannot (`set due date ...
+/// to missing value` raises -1700).
+const THINGS_URL_TOKEN_ENV: &str = "THINGS_URL_TOKEN";
+
+/// Percent-encode the small set of characters that could appear in a Things
+/// auth token and would otherwise break the query string. Things tokens are
+/// alphanumeric in practice; this is defensive, not exhaustive RFC-3986
+/// encoding. UUIDs are hex+hyphens or base62 and are already URL-safe.
+fn percent_encode_token(token: &str) -> String {
+    let mut out = String::with_capacity(token.len());
+    for b in token.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Clear the deadline on each task in `task_uuids` via the Things URL scheme:
+/// `open "things:///update?auth-token=<TOKEN>&id=<uuid>&deadline="`.
+///
+/// An empty `deadline` param clears the field. The auth token is read from the
+/// [`THINGS_URL_TOKEN_ENV`] environment variable; if unset, returns an
+/// actionable error rather than silently no-op-ing.
+///
+/// On any per-task `open` failure the run is aborted and the aggregate
+/// `result` is marked `success = false` with the offending task noted.
+fn clear_deadlines_via_url_scheme(
+    task_uuids: &[ThingsId],
+    result: &mut BulkOperationResult,
+) -> ThingsResult<()> {
+    let token = std::env::var(THINGS_URL_TOKEN_ENV).map_err(|_| {
+        ThingsError::validation(
+            "Clearing a Things deadline requires the THINGS_URL_TOKEN environment variable, \
+             but it is not set. AppleScript cannot clear a deadline, so this operation uses \
+             the Things URL scheme. Get your token from Things → Settings → General → \
+             Enable Things URLs → Manage, then set THINGS_URL_TOKEN to that value and retry.",
+        )
+    })?;
+    let encoded_token = percent_encode_token(&token);
+
+    for id in task_uuids {
+        let url = format!(
+            "things:///update?auth-token={encoded_token}&id={uuid}&deadline=",
+            uuid = id.as_str(),
+        );
+        let status = std::process::Command::new("open")
+            .arg(&url)
+            .status()
+            .map_err(|e| {
+                ThingsError::applescript(format!(
+                    "failed to launch `open` for Things URL scheme (deadline clear): {e}"
+                ))
+            })?;
+        if !status.success() {
+            result.success = false;
+            result.message = format!(
+                "{} (deadline clear via URL scheme failed for task {})",
+                result.message, id
+            );
+            return Err(ThingsError::applescript(format!(
+                "Things URL scheme returned a non-zero status while clearing the deadline for \
+                 task {id}. Verify THINGS_URL_TOKEN is correct and Things URLs are enabled."
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl MutationBackend for AppleScriptBackend {
     fn kind(&self) -> &'static str {
@@ -406,9 +481,20 @@ impl MutationBackend for AppleScriptBackend {
             id.as_things_native()?;
         }
         let total = request.task_uuids.len();
+
+        // The AppleScript path handles setting start/deadline and clearing the
+        // start date (move to Anytime). Clearing a deadline has no working
+        // AppleScript (`set due date ... to missing value` raises -1700), so it
+        // is routed through the Things URL scheme below.
         let script = script::bulk_update_dates_script(&request);
         let stdout = runner::run_script(&script).await?;
-        parse::parse_bulk_result(&stdout, total)
+        let mut result = parse::parse_bulk_result(&stdout, total)?;
+
+        if request.clear_deadline {
+            clear_deadlines_via_url_scheme(&request.task_uuids, &mut result)?;
+        }
+
+        Ok(result)
     }
 
     async fn bulk_complete(

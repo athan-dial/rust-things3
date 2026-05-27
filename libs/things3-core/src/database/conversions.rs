@@ -28,7 +28,18 @@ pub(crate) fn safe_timestamp_convert(ts_f64: f64) -> i64 {
     }
 }
 
-/// Convert Things 3 date value (seconds since 2001-01-01) to NaiveDate
+/// Convert Things 3 date value (seconds since 2001-01-01) to NaiveDate.
+///
+/// **Only correct for the Cocoa-epoch columns** (`stopDate`, and the `REAL`
+/// creation/modification columns when treated as seconds). For the
+/// `startDate` and `deadline` INTEGER columns in modern Things 3, use
+/// [`things_ymd_to_naive_date`] instead — those store a YMD bit-packed value,
+/// not seconds.
+///
+/// Retained (with test coverage) as the canonical Cocoa-epoch decoder even
+/// though the row mappers now use [`things_ymd_to_naive_date`] for the
+/// `startDate`/`deadline` columns.
+#[allow(dead_code)]
 pub(crate) fn things_date_to_naive_date(seconds_since_2001: i64) -> Option<chrono::NaiveDate> {
     use chrono::{TimeZone, Utc};
 
@@ -43,6 +54,44 @@ pub(crate) fn things_date_to_naive_date(seconds_since_2001: i64) -> Option<chron
     let date_time = base_date + chrono::Duration::seconds(seconds_since_2001);
 
     Some(date_time.date_naive())
+}
+
+/// Decode a Things 3 YMD bit-packed integer into a [`NaiveDate`].
+///
+/// Modern Things 3 stores the `startDate` and `deadline` INTEGER columns as a
+/// bit-packed year/month/day value (NOT Cocoa-epoch seconds). The layout is:
+///
+/// ```text
+///   bits  [16..]  year
+///   bits [12..16] month (1..=12)
+///   bits  [7..12] day   (1..=31)
+///   bits   [0..7] unused (zero)
+/// ```
+///
+/// So `day = (p >> 7) & 0x1F`, `month = (p >> 12) & 0xF`, `year = p >> 16`.
+///
+/// Returns `None` for values that don't represent a real, in-range date — this
+/// covers `0`/negative (no date set), out-of-range month/day, and sentinel
+/// garbage like `262213760` (which decodes to year 4001).
+///
+/// # Examples
+/// `132799744` → `2026-05-26`; `262213760` → `None` (year 4001 sentinel).
+pub(crate) fn things_ymd_to_naive_date(packed: i64) -> Option<chrono::NaiveDate> {
+    if packed <= 0 {
+        return None;
+    }
+
+    let day = ((packed >> 7) & 0x1F) as u32;
+    let month = ((packed >> 12) & 0xF) as u32;
+    let year = (packed >> 16) as i32;
+
+    // Reject anything outside a sane calendar range so sentinel/garbage values
+    // (e.g. 262213760 → year 4001) surface as "no date" rather than a bogus date.
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(2000..=2100).contains(&year) {
+        return None;
+    }
+
+    chrono::NaiveDate::from_ymd_opt(year, month, day)
 }
 
 /// Convert NaiveDate to Things 3 timestamp (seconds since 2001-01-01)
@@ -184,6 +233,67 @@ mod tests {
     fn test_things_date_zero_returns_none() {
         // Zero should return None (no date set)
         assert_eq!(things_date_to_naive_date(0), None);
+    }
+
+    #[test]
+    fn test_things_ymd_known_datum_2026_05_26() {
+        // Verified against a live Things 3 DB: raw startDate 132799744 = 2026-05-26.
+        assert_eq!(
+            things_ymd_to_naive_date(132799744),
+            Some(NaiveDate::from_ymd_opt(2026, 5, 26).unwrap())
+        );
+    }
+
+    #[test]
+    fn test_things_ymd_garbage_sentinel_returns_none() {
+        // 262213760 decodes to year 4001 — a sentinel/garbage value, not a date.
+        assert_eq!(things_ymd_to_naive_date(262213760), None);
+    }
+
+    #[test]
+    fn test_things_ymd_zero_and_negative_return_none() {
+        assert_eq!(things_ymd_to_naive_date(0), None);
+        assert_eq!(things_ymd_to_naive_date(-1), None);
+        assert_eq!(things_ymd_to_naive_date(i64::MIN), None);
+    }
+
+    #[test]
+    fn test_things_ymd_another_real_value() {
+        // Construct a packed value for 2024-12-31 from the documented layout:
+        //   (year << 16) | (month << 12) | (day << 7)
+        let packed = (2024i64 << 16) | (12i64 << 12) | (31i64 << 7);
+        assert_eq!(
+            things_ymd_to_naive_date(packed),
+            Some(NaiveDate::from_ymd_opt(2024, 12, 31).unwrap())
+        );
+
+        // And one more real datum: 2026-01-01.
+        let jan = (2026i64 << 16) | (1i64 << 12) | (1i64 << 7);
+        assert_eq!(
+            things_ymd_to_naive_date(jan),
+            Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
+        );
+    }
+
+    #[test]
+    fn test_things_ymd_out_of_range_components_return_none() {
+        // month = 0
+        assert_eq!(things_ymd_to_naive_date(2026i64 << 16), None);
+        // month = 13
+        assert_eq!(
+            things_ymd_to_naive_date((2026i64 << 16) | (13i64 << 12) | (1i64 << 7)),
+            None
+        );
+        // day = 0
+        assert_eq!(
+            things_ymd_to_naive_date((2026i64 << 16) | (5i64 << 12)),
+            None
+        );
+        // Feb 30 — passes component range gates but is not a real calendar date.
+        assert_eq!(
+            things_ymd_to_naive_date((2026i64 << 16) | (2i64 << 12) | (30i64 << 7)),
+            None
+        );
     }
 
     #[test]

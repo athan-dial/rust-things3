@@ -7,7 +7,7 @@
 //! re-validating, since the DB is the source of truth.
 
 use crate::{
-    database::{safe_timestamp_convert, things_date_to_naive_date},
+    database::{safe_timestamp_convert, things_ymd_to_naive_date},
     error::Result as ThingsResult,
     models::{Project, Task, TaskStatus, TaskType, ThingsId},
 };
@@ -56,13 +56,15 @@ pub fn map_task_row(row: &SqliteRow) -> ThingsResult<Task> {
 
     let notes: Option<String> = row.get("notes");
 
+    // startDate/deadline are YMD bit-packed integers in modern Things 3,
+    // NOT Cocoa-epoch seconds — decode with things_ymd_to_naive_date.
     let start_date = row
         .get::<Option<i64>, _>("startDate")
-        .and_then(things_date_to_naive_date);
+        .and_then(things_ymd_to_naive_date);
 
     let deadline = row
         .get::<Option<i64>, _>("deadline")
-        .and_then(things_date_to_naive_date);
+        .and_then(things_ymd_to_naive_date);
 
     let creation_ts: f64 = row.get("creationDate");
     let created = {
@@ -128,14 +130,14 @@ pub fn map_project_row(row: &SqliteRow) -> Project {
         },
         area_uuid: optional_id_from_row(row.get::<Option<String>, _>("area")),
         notes: row.get("notes"),
+        // startDate/deadline are YMD bit-packed integers in modern Things 3,
+        // NOT Cocoa- (or Unix-) epoch seconds — decode with things_ymd_to_naive_date.
         deadline: row
             .get::<Option<i64>, _>("deadline")
-            .and_then(|ts| DateTime::from_timestamp(ts, 0))
-            .map(|dt| dt.date_naive()),
+            .and_then(things_ymd_to_naive_date),
         start_date: row
             .get::<Option<i64>, _>("startDate")
-            .and_then(|ts| DateTime::from_timestamp(ts, 0))
-            .map(|dt| dt.date_naive()),
+            .and_then(things_ymd_to_naive_date),
         tags: Vec::new(),
         tasks: Vec::new(),
         created: {

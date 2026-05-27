@@ -595,14 +595,20 @@ pub(crate) fn bulk_update_dates_script(req: &BulkUpdateDatesRequest) -> String {
                 snippet.push_str(&assign_date_var_indented("activationDate", date, 3));
                 snippet.push_str("\t\t\tset activation date of t to activationDate\n");
             } else if req.clear_start_date {
-                snippet.push_str("\t\t\tset activation date of t to missing value\n");
+                // `set activation date of t to missing value` raises -1700
+                // ("Can't make missing value into type date"). Moving the to-do
+                // to the Anytime list clears its When/start date and is verified
+                // to work.
+                snippet.push_str("\t\t\tmove t to list \"Anytime\"\n");
             }
             if let Some(date) = req.deadline {
                 snippet.push_str(&assign_date_var_indented("dueDate", date, 3));
                 snippet.push_str("\t\t\tset due date of t to dueDate\n");
-            } else if req.clear_deadline {
-                snippet.push_str("\t\t\tset due date of t to missing value\n");
             }
+            // NOTE: clearing a deadline (req.clear_deadline) has NO working
+            // AppleScript — `set due date of t to missing value` raises -1700.
+            // It is handled out-of-band via the Things URL scheme in the
+            // AppleScriptBackend::bulk_update_dates handler, not here.
             snippet
         })
         .collect();
@@ -1293,8 +1299,13 @@ mod tests {
             clear_deadline: true,
         };
         let script = bulk_update_dates_script(&req);
-        assert!(script.contains("set activation date of t to missing value"));
-        assert!(script.contains("set due date of t to missing value"));
+        // clear_start_date moves the to-do to the Anytime list (the -1700-safe
+        // way to clear a start date); `missing value` is never emitted.
+        assert!(script.contains("move t to list \"Anytime\""));
+        assert!(!script.contains("missing value"));
+        // clear_deadline is handled via the URL scheme in the backend, so the
+        // pure script builder emits nothing for it.
+        assert!(!script.contains("set due date of t to"));
     }
 
     #[test]

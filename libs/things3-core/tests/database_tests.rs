@@ -123,12 +123,14 @@ async fn create_test_schema(db: &ThingsDatabase) -> Result<(), Box<dyn std::erro
     .bind(0) // Not trashed
     .execute(pool).await?;
 
-    // Insert inbox task (no project) with today's date
-    // Convert Unix timestamp to Things 3 format (seconds since 2001-01-01)
-    let base_2001 = chrono::DateTime::parse_from_rfc3339("2001-01-01T00:00:00Z")
-        .unwrap()
-        .timestamp();
-    let today_things3 = Utc::now().timestamp() - base_2001;
+    // Insert inbox task (no project) with today's date.
+    // Modern Things 3 stores startDate/deadline as a YMD bit-packed integer
+    // (NOT Cocoa-epoch seconds): (year << 16) | (month << 12) | (day << 7).
+    let today_things3 = {
+        use chrono::Datelike;
+        let d = Utc::now().date_naive();
+        (i64::from(d.year()) << 16) | (i64::from(d.month()) << 12) | (i64::from(d.day()) << 7)
+    };
     sqlx::query(
         "INSERT INTO TMTask (uuid, title, type, status, project, area, creationDate, userModificationDate, startDate, trashed, todayIndex) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )

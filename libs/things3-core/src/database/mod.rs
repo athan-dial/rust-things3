@@ -24,7 +24,7 @@ pub use conversions::{
     deserialize_tags_from_blob, naive_date_to_things_timestamp, serialize_tags_to_blob,
 };
 // Crate-internal helpers used by sibling submodules (mappers.rs, core.rs).
-pub(crate) use conversions::{safe_timestamp_convert, things_date_to_naive_date};
+pub(crate) use conversions::{safe_timestamp_convert, things_ymd_to_naive_date};
 
 // Re-export path discovery
 pub use path_discovery::get_default_database_path;
