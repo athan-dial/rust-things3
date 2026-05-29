@@ -99,7 +99,7 @@ pub(crate) fn create_task_script(req: &CreateTaskRequest) -> String {
 
     if let Some(date) = req.start_date {
         body.push_str(&assign_date_var("activationDate", date));
-        body.push_str("\t\tset activation date of newTask to activationDate\n");
+        body.push_str("\t\tschedule newTask for activationDate\n");
     }
     if let Some(date) = req.deadline {
         body.push_str(&assign_date_var("dueDate", date));
@@ -154,7 +154,7 @@ pub(crate) fn update_task_script(req: &UpdateTaskRequest) -> String {
     }
     if let Some(date) = req.start_date {
         body.push_str(&assign_date_var("activationDate", date));
-        body.push_str("\t\tset activation date of t to activationDate\n");
+        body.push_str("\t\tschedule t for activationDate\n");
     }
     if let Some(date) = req.deadline {
         body.push_str(&assign_date_var("dueDate", date));
@@ -166,10 +166,12 @@ pub(crate) fn update_task_script(req: &UpdateTaskRequest) -> String {
             status_as_applescript(status),
         ));
     }
+    // `set project/area of` (not `move ... to`) — `move` raises error 301
+    // ("Cannot move to-do") on an existing to-do; see create_task_script (#158).
     if let Some(uuid) = &req.project_uuid {
-        body.push_str(&format!("\t\tmove t to project id \"{uuid}\"\n"));
+        body.push_str(&format!("\t\tset project of t to project id \"{uuid}\"\n"));
     } else if let Some(uuid) = &req.area_uuid {
-        body.push_str(&format!("\t\tmove t to area id \"{uuid}\"\n"));
+        body.push_str(&format!("\t\tset area of t to area id \"{uuid}\"\n"));
     }
     if let Some(tags) = &req.tags {
         let joined = tags.join(", ");
@@ -232,7 +234,7 @@ pub(crate) fn create_project_script(req: &CreateProjectRequest) -> String {
 
     if let Some(date) = req.start_date {
         body.push_str(&assign_date_var("activationDate", date));
-        body.push_str("\t\tset activation date of newProject to activationDate\n");
+        body.push_str("\t\tschedule newProject for activationDate\n");
     }
     if let Some(date) = req.deadline {
         body.push_str(&assign_date_var("dueDate", date));
@@ -266,7 +268,7 @@ pub(crate) fn update_project_script(req: &UpdateProjectRequest) -> String {
     }
     if let Some(date) = req.start_date {
         body.push_str(&assign_date_var("activationDate", date));
-        body.push_str("\t\tset activation date of p to activationDate\n");
+        body.push_str("\t\tschedule p for activationDate\n");
     }
     if let Some(date) = req.deadline {
         body.push_str(&assign_date_var("dueDate", date));
@@ -469,7 +471,7 @@ fn create_task_snippet(req: &CreateTaskRequest) -> String {
 
     if let Some(date) = req.start_date {
         snippet.push_str(&assign_date_var_indented("activationDate", date, 3));
-        snippet.push_str("\t\t\tset activation date of newTask to activationDate\n");
+        snippet.push_str("\t\t\tschedule newTask for activationDate\n");
     }
     if let Some(date) = req.deadline {
         snippet.push_str(&assign_date_var_indented("dueDate", date, 3));
@@ -485,7 +487,9 @@ fn create_task_snippet(req: &CreateTaskRequest) -> String {
             "\t\t\tset area of newTask to area id \"{uuid}\"\n"
         ));
     } else if let Some(uuid) = &req.parent_uuid {
-        snippet.push_str(&format!("\t\t\tmove newTask to to do id \"{uuid}\"\n"));
+        snippet.push_str(&format!(
+            "\t\t\tset parent task of newTask to to do id \"{uuid}\"\n"
+        ));
     }
 
     if let Some(status) = req.status {
@@ -564,10 +568,12 @@ pub(crate) fn bulk_complete_script(req: &BulkCompleteRequest) -> String {
 
 #[allow(dead_code)] // Used by AppleScriptBackend, added in #135.
 pub(crate) fn bulk_move_script(req: &BulkMoveRequest) -> String {
-    let dest = if let Some(uuid) = &req.project_uuid {
-        format!("project id \"{uuid}\"")
+    // `set project/area of` (not `move ... to`) — `move` raises error 301
+    // ("Cannot move to-do") on existing to-dos; see create_task_script (#158).
+    let (prop, dest) = if let Some(uuid) = &req.project_uuid {
+        ("project", format!("project id \"{uuid}\""))
     } else if let Some(uuid) = &req.area_uuid {
-        format!("area id \"{uuid}\"")
+        ("area", format!("area id \"{uuid}\""))
     } else {
         unreachable!(
             "bulk_move_script called without project_uuid or area_uuid; \
@@ -577,7 +583,7 @@ pub(crate) fn bulk_move_script(req: &BulkMoveRequest) -> String {
     let snippets: Vec<String> = req
         .task_uuids
         .iter()
-        .map(|id| format!("\t\t\tmove to do id \"{id}\" to {dest}\n"))
+        .map(|id| format!("\t\t\tset {prop} of to do id \"{id}\" to {dest}\n"))
         .collect();
     bulk_wrap(&snippets)
 }
@@ -593,7 +599,7 @@ pub(crate) fn bulk_update_dates_script(req: &BulkUpdateDatesRequest) -> String {
             let mut snippet = format!("\t\t\tset t to to do id \"{id}\"\n");
             if let Some(date) = req.start_date {
                 snippet.push_str(&assign_date_var_indented("activationDate", date, 3));
-                snippet.push_str("\t\t\tset activation date of t to activationDate\n");
+                snippet.push_str("\t\t\tschedule t for activationDate\n");
             } else if req.clear_start_date {
                 // `set activation date of t to missing value` raises -1700
                 // ("Can't make missing value into type date"). Moving the to-do
@@ -816,7 +822,7 @@ mod tests {
         assert!(script.contains("set year of activationDate to 2026"));
         assert!(script.contains("set month of activationDate to 4"));
         assert!(script.contains("set day of activationDate to 15"));
-        assert!(script.contains("set activation date of newTask to activationDate"));
+        assert!(script.contains("schedule newTask for activationDate"));
         // due date setup
         assert!(script.contains("set dueDate to current date"));
         assert!(script.contains("set month of dueDate to 5"));
@@ -1041,7 +1047,7 @@ mod tests {
             "move newProject to area id \"{}\"",
             project_uuid()
         )));
-        assert!(script.contains("set activation date of newProject to activationDate"));
+        assert!(script.contains("schedule newProject for activationDate"));
     }
 
     #[test]
@@ -1245,7 +1251,7 @@ mod tests {
         };
         let script = bulk_move_script(&req);
         assert!(script.contains(&format!(
-            "move to do id \"{}\" to project id \"{}\"",
+            "set project of to do id \"{}\" to project id \"{}\"",
             sample_uuid(),
             project_uuid()
         )));
@@ -1272,7 +1278,7 @@ mod tests {
         };
         let script = bulk_move_script(&req);
         assert!(script.contains(&format!(
-            "move to do id \"{}\" to area id \"{}\"",
+            "set area of to do id \"{}\" to area id \"{}\"",
             sample_uuid(),
             project_uuid()
         )));
@@ -1318,7 +1324,7 @@ mod tests {
             clear_deadline: false,
         };
         let script = bulk_update_dates_script(&req);
-        assert!(script.contains("set activation date of t to activationDate"));
+        assert!(script.contains("schedule t for activationDate"));
         assert!(script.contains("set due date of t to dueDate"));
     }
 
