@@ -5,11 +5,11 @@ use crate::database::conversions::naive_date_to_things_timestamp;
 #[cfg(feature = "advanced-queries")]
 use crate::models::TaskFilters;
 use crate::{
-    database::{mappers::map_task_row, ThingsDatabase},
+    database::{conversions::naive_date_to_things_ymd, mappers::map_task_row, ThingsDatabase},
     error::{Result as ThingsResult, ThingsError},
     models::{Task, TaskStatus, TaskType, ThingsId},
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use sqlx::Row;
 use tracing::{debug, instrument};
 #[cfg(any(feature = "advanced-queries", feature = "batch-operations"))]
@@ -567,25 +567,29 @@ impl ThingsDatabase {
         Ok(tasks)
     }
 
-    /// Get today's tasks (incomplete tasks due today or started today)
+    /// Get the Today list: incomplete, non-trashed tasks scheduled (When) for
+    /// today or earlier.
+    ///
+    /// Things 3 drives the Today list off the `start` / `startDate` ("When")
+    /// fields, NOT the legacy `todayIndex` ordering column — `todayIndex` stays
+    /// set on Someday and undated tasks long after they leave Today, which
+    /// over-includes by ~10× (observed: 126 vs the app's ~10). A task is in Today
+    /// when `start = 1` (the "Anytime"/scheduled bucket) and its `startDate` is
+    /// set and on-or-before today. `startDate` is a bit-packed YMD integer, so a
+    /// plain `<=` against today's packed value is a valid date comparison.
     ///
     /// # Errors
     ///
     /// Returns an error if the database query fails or if task data is invalid
-    ///
-    /// # Panics
-    ///
-    /// Panics if the current date cannot be converted to a valid time with hours, minutes, and seconds
     #[instrument(skip(self))]
     pub async fn get_today(&self, limit: Option<usize>) -> ThingsResult<Vec<Task>> {
-        // Things 3 uses the `todayIndex` column to mark tasks that appear in "Today"
-        // A task is in "Today" if todayIndex IS NOT NULL AND todayIndex != 0
-        let query = if let Some(limit) = limit {
-            format!(
-                "SELECT uuid, title, type, status, notes, startDate, deadline, stopDate, creationDate, userModificationDate, project, area, heading, (SELECT GROUP_CONCAT(tg.title, char(31)) FROM TMTaskTag tt JOIN TMTag tg ON tg.uuid = tt.tags WHERE tt.tasks = TMTask.uuid) AS tags_csv FROM TMTask WHERE status = 0 AND todayIndex IS NOT NULL AND todayIndex != 0 AND trashed = 0 ORDER BY todayIndex ASC LIMIT {limit}"
-            )
-        } else {
-            "SELECT uuid, title, type, status, notes, startDate, deadline, stopDate, creationDate, userModificationDate, project, area, heading, (SELECT GROUP_CONCAT(tg.title, char(31)) FROM TMTaskTag tt JOIN TMTag tg ON tg.uuid = tt.tags WHERE tt.tasks = TMTask.uuid) AS tags_csv FROM TMTask WHERE status = 0 AND todayIndex IS NOT NULL AND todayIndex != 0 AND trashed = 0 ORDER BY todayIndex ASC".to_string()
+        let today = naive_date_to_things_ymd(Local::now().date_naive());
+        let base = format!(
+            "SELECT uuid, title, type, status, notes, startDate, deadline, stopDate, creationDate, userModificationDate, project, area, heading, (SELECT GROUP_CONCAT(tg.title, char(31)) FROM TMTaskTag tt JOIN TMTag tg ON tg.uuid = tt.tags WHERE tt.tasks = TMTask.uuid) AS tags_csv FROM TMTask WHERE status = 0 AND trashed = 0 AND start = 1 AND startDate IS NOT NULL AND startDate <= {today} ORDER BY startDate ASC, todayIndex ASC"
+        );
+        let query = match limit {
+            Some(limit) => format!("{base} LIMIT {limit}"),
+            None => base,
         };
 
         let rows = sqlx::query(&query)

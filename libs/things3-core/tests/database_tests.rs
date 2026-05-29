@@ -31,6 +31,7 @@ async fn create_test_schema(db: &ThingsDatabase) -> Result<(), Box<dyn std::erro
             area TEXT,
             heading TEXT,
             trashed INTEGER NOT NULL DEFAULT 0,
+            start INTEGER,
             tags TEXT DEFAULT '[]',
             cachedTags BLOB,
             todayIndex INTEGER
@@ -147,9 +148,9 @@ async fn create_test_schema(db: &ThingsDatabase) -> Result<(), Box<dyn std::erro
     .bind(1) // todayIndex = 1 (appears in Today)
     .execute(pool).await?;
 
-    // Insert project task with today's date
+    // Insert project task scheduled for today (start=1 + startDate=today → in Today)
     sqlx::query(
-        "INSERT INTO TMTask (uuid, title, type, status, project, area, creationDate, userModificationDate, startDate, trashed, todayIndex) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO TMTask (uuid, title, type, status, project, area, creationDate, userModificationDate, startDate, trashed, todayIndex, start) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
     .bind(&project_task_uuid)
     .bind("Research competitors")
@@ -161,7 +162,8 @@ async fn create_test_schema(db: &ThingsDatabase) -> Result<(), Box<dyn std::erro
     .bind(now_timestamp)
     .bind(today_things3)
     .bind(0) // Not trashed
-    .bind(2) // todayIndex = 2 (appears in Today)
+    .bind(2) // todayIndex = 2 (legacy ordering)
+    .bind(1) // start = 1 (Anytime/scheduled) → drives Today membership
     .execute(pool).await?;
 
     // Insert a heading task (type=2) inside the project
@@ -662,6 +664,7 @@ async fn create_minimal_task_schema(pool: &sqlx::SqlitePool) {
             area TEXT,
             heading TEXT,
             trashed INTEGER NOT NULL DEFAULT 0,
+            start INTEGER,
             cachedTags BLOB,
             todayIndex INTEGER
         )
@@ -703,7 +706,7 @@ async fn create_minimal_task_schema(pool: &sqlx::SqlitePool) {
 }
 
 #[tokio::test]
-async fn test_get_today_with_null_today_index() {
+async fn test_get_today_excludes_task_without_start_date() {
     let db = ThingsDatabase::from_connection_string("sqlite::memory:")
         .await
         .unwrap();
@@ -714,19 +717,20 @@ async fn test_get_today_with_null_today_index() {
 
     let now = 1_700_000_000.0;
 
-    // Insert task with NULL todayIndex (should NOT appear in Today)
+    // Scheduled bucket (start=1) but no When/startDate → NOT in Today.
     sqlx::query(
-        "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, todayIndex) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, start, startDate)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
-    .bind("task-null-today")
-    .bind("Task with NULL todayIndex")
+    .bind("task-no-startdate")
+    .bind("No When date")
     .bind(0)
     .bind(0)
     .bind(now)
     .bind(now)
     .bind(0)
-    .bind(Option::<i64>::None) // NULL todayIndex
+    .bind(1) // start = 1 (Anytime/scheduled bucket)
+    .bind(Option::<i64>::None) // no startDate
     .execute(pool)
     .await
     .unwrap();
@@ -735,12 +739,12 @@ async fn test_get_today_with_null_today_index() {
     assert_eq!(
         today_tasks.len(),
         0,
-        "Tasks with NULL todayIndex should not appear in Today"
+        "Tasks without a When/startDate should not appear in Today"
     );
 }
 
 #[tokio::test]
-async fn test_get_today_with_zero_today_index() {
+async fn test_get_today_excludes_future_scheduled() {
     let db = ThingsDatabase::from_connection_string("sqlite::memory:")
         .await
         .unwrap();
@@ -751,19 +755,20 @@ async fn test_get_today_with_zero_today_index() {
 
     let now = 1_700_000_000.0;
 
-    // Insert task with todayIndex = 0 (should NOT appear in Today)
+    // Scheduled (start=1) for a future date (2099-12-31 packed) → NOT in Today.
     sqlx::query(
-        "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, todayIndex) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, start, startDate)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
-    .bind("task-zero-today")
-    .bind("Task with zero todayIndex")
+    .bind("task-future")
+    .bind("Scheduled for 2099")
     .bind(0)
     .bind(0)
     .bind(now)
     .bind(now)
     .bind(0)
-    .bind(0) // todayIndex = 0
+    .bind(1)
+    .bind(137_613_184_i64) // startDate = 2099-12-31, after today
     .execute(pool)
     .await
     .unwrap();
@@ -772,12 +777,12 @@ async fn test_get_today_with_zero_today_index() {
     assert_eq!(
         today_tasks.len(),
         0,
-        "Tasks with todayIndex = 0 should not appear in Today"
+        "Tasks scheduled for a future date should not appear in Today"
     );
 }
 
 #[tokio::test]
-async fn test_get_today_with_positive_today_index() {
+async fn test_get_today_includes_scheduled_today_or_past() {
     let db = ThingsDatabase::from_connection_string("sqlite::memory:")
         .await
         .unwrap();
@@ -788,19 +793,21 @@ async fn test_get_today_with_positive_today_index() {
 
     let now = 1_700_000_000.0;
 
-    // Insert task with positive todayIndex (SHOULD appear in Today)
+    // Scheduled (start=1) for a past date (2020-01-01 packed) → IS in Today
+    // (Things rolls overdue-scheduled items into Today).
     sqlx::query(
-        "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, todayIndex) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, start, startDate)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
-    .bind("task-positive-today")
-    .bind("Task in Today")
+    .bind("task-past")
+    .bind("Scheduled 2020")
     .bind(0)
     .bind(0)
     .bind(now)
     .bind(now)
     .bind(0)
-    .bind(1) // todayIndex = 1
+    .bind(1)
+    .bind(132_386_944_i64) // startDate = 2020-01-01, on-or-before today
     .execute(pool)
     .await
     .unwrap();
@@ -809,9 +816,9 @@ async fn test_get_today_with_positive_today_index() {
     assert_eq!(
         today_tasks.len(),
         1,
-        "Tasks with positive todayIndex should appear in Today"
+        "Tasks scheduled for today or earlier should appear in Today"
     );
-    assert_eq!(today_tasks[0].title, "Task in Today");
+    assert_eq!(today_tasks[0].title, "Scheduled 2020");
 }
 
 #[tokio::test]
@@ -826,10 +833,10 @@ async fn test_get_today_excludes_trashed() {
 
     let now = 1_700_000_000.0;
 
-    // Insert trashed task with positive todayIndex
+    // Scheduled for today/past but trashed → NOT in Today.
     sqlx::query(
-        "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, todayIndex) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, start, startDate)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
     .bind("task-trashed")
     .bind("Trashed Task")
@@ -838,7 +845,8 @@ async fn test_get_today_excludes_trashed() {
     .bind(now)
     .bind(now)
     .bind(1) // trashed = 1
-    .bind(1) // todayIndex = 1
+    .bind(1)
+    .bind(132_386_944_i64) // startDate = 2020-01-01 (would otherwise be in Today)
     .execute(pool)
     .await
     .unwrap();
@@ -848,6 +856,45 @@ async fn test_get_today_excludes_trashed() {
         today_tasks.len(),
         0,
         "Trashed tasks should not appear in Today"
+    );
+}
+
+#[tokio::test]
+async fn test_get_today_excludes_someday() {
+    let db = ThingsDatabase::from_connection_string("sqlite::memory:")
+        .await
+        .unwrap();
+    let pool = db.pool();
+
+    // Create schema
+    create_minimal_task_schema(pool).await;
+
+    let now = 1_700_000_000.0;
+
+    // Someday bucket (start=2) with a past startDate → NOT in Today. This is the
+    // exact false-positive class the old todayIndex query over-included.
+    sqlx::query(
+        "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, start, startDate)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    .bind("task-someday")
+    .bind("Someday scheduled")
+    .bind(0)
+    .bind(0)
+    .bind(now)
+    .bind(now)
+    .bind(0)
+    .bind(2) // start = 2 (Someday)
+    .bind(132_386_944_i64) // past startDate, but Someday → not Today
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let today_tasks = db.get_today(None).await.unwrap();
+    assert_eq!(
+        today_tasks.len(),
+        0,
+        "Someday tasks should not appear in Today even with a past startDate"
     );
 }
 
@@ -866,8 +913,8 @@ async fn test_get_today_with_limit() {
     // Insert 5 tasks
     for i in 1..=5 {
         sqlx::query(
-            "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, todayIndex) 
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO TMTask (uuid, title, type, status, creationDate, userModificationDate, trashed, start, startDate)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         .bind(format!("task-{}", i))
         .bind(format!("Task {}", i))
@@ -876,7 +923,8 @@ async fn test_get_today_with_limit() {
         .bind(now)
         .bind(now)
         .bind(0)
-        .bind(i as i64)
+        .bind(1) // start = 1 (scheduled)
+        .bind(132_386_944_i64) // past startDate → in Today
         .execute(pool)
         .await
         .unwrap();

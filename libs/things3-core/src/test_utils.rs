@@ -42,6 +42,7 @@ pub async fn create_test_database<P: AsRef<Path>>(db_path: P) -> crate::Result<(
             area TEXT,
             heading TEXT,
             trashed INTEGER NOT NULL DEFAULT 0,
+            start INTEGER,
             tags TEXT DEFAULT '[]',
             cachedTags BLOB,
             todayIndex INTEGER
@@ -185,8 +186,14 @@ async fn insert_test_data(pool: &sqlx::SqlitePool) -> crate::Result<()> {
     .execute(pool).await
     .map_err(|e| crate::ThingsError::Database(crate::ThingsDatabaseError::Database(format!("Failed to insert inbox test task: {e}"))))?;
 
+    // Scheduled for today (start=1 + startDate=today) so it lands in the Today list.
+    let today_things3 = {
+        use chrono::Datelike;
+        let d = Utc::now().date_naive();
+        (i64::from(d.year()) << 16) | (i64::from(d.month()) << 12) | (i64::from(d.day()) << 7)
+    };
     sqlx::query(
-        "INSERT INTO TMTask (uuid, title, type, status, project, creationDate, userModificationDate, trashed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO TMTask (uuid, title, type, status, project, creationDate, userModificationDate, trashed, start, startDate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
     .bind(&task_uuid)
     .bind("Research competitors")
@@ -196,6 +203,8 @@ async fn insert_test_data(pool: &sqlx::SqlitePool) -> crate::Result<()> {
     .bind(now_timestamp)
     .bind(now_timestamp)
     .bind(0) // Not trashed
+    .bind(1) // start = 1 (Anytime/scheduled) → in Today
+    .bind(today_things3) // startDate = today
     .execute(pool).await
     .map_err(|e| crate::ThingsError::Database(crate::ThingsDatabaseError::Database(format!("Failed to insert test task: {e}"))))?;
 
@@ -593,6 +602,7 @@ mod tests {
                 area TEXT,
                 heading TEXT,
                 trashed INTEGER NOT NULL DEFAULT 0,
+                start INTEGER,
                 tags TEXT DEFAULT '[]',
                 cachedTags BLOB,
                 todayIndex INTEGER

@@ -94,6 +94,16 @@ pub(crate) fn things_ymd_to_naive_date(packed: i64) -> Option<chrono::NaiveDate>
     chrono::NaiveDate::from_ymd_opt(year, month, day)
 }
 
+/// Encode a `NaiveDate` into Things 3's bit-packed YMD integer — the inverse of
+/// [`things_ymd_to_naive_date`]. Used to compare against the `startDate` /
+/// `deadline` columns in date-range queries (e.g. the Today list). Because the
+/// layout is year-major / month / day with the low 7 bits unused, plain integer
+/// `<=` ordering matches calendar-date ordering.
+pub(crate) fn naive_date_to_things_ymd(date: NaiveDate) -> i64 {
+    use chrono::Datelike;
+    (i64::from(date.year()) << 16) | (i64::from(date.month()) << 12) | (i64::from(date.day()) << 7)
+}
+
 /// Convert NaiveDate to Things 3 timestamp (seconds since 2001-01-01)
 pub fn naive_date_to_things_timestamp(date: NaiveDate) -> i64 {
     use chrono::{NaiveTime, TimeZone, Utc};
